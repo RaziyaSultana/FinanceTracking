@@ -1,0 +1,56 @@
+const TOKEN_KEY = "finance-tracker-token";
+
+export function getToken() {
+  return localStorage.getItem(TOKEN_KEY);
+}
+export function setToken(token) {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+async function request(path, { method = "GET", body } = {}) {
+  const headers = { "Content-Type": "application/json" };
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* empty body */ }
+
+  if (!res.ok) {
+    const message = (data && data.error) || `Request failed (${res.status})`;
+    throw new Error(message);
+  }
+  return data;
+}
+
+export const api = {
+  register: (body) => request("/auth/register", { method: "POST", body }),
+  login: (body) => request("/auth/login", { method: "POST", body }),
+  me: () => request("/auth/me"),
+  updateFinancials: (body) => request("/auth/financials", { method: "PATCH", body }),
+  updateSettings: (body) => request("/auth/settings", { method: "PATCH", body }),
+  listMonthlyFinances: () => request("/monthly-finances"),
+  updateMonthlyFinance: (month, body) => request(`/monthly-finances/${month}`, { method: "PATCH", body }),
+
+  listAccounts: () => request("/accounts"),
+
+  listCategories: () => request("/categories"),
+  updateCategory: (id, body) => request(`/categories/${id}`, { method: "PATCH", body }),
+
+  listTransactions: (month) => request(`/transactions${month ? `?month=${month}` : ""}`),
+  createTransaction: (body) => request("/transactions", { method: "POST", body }),
+
+  listGoals: () => request("/goals"),
+  createGoal: (body) => request("/goals", { method: "POST", body }),
+  contributeGoal: (id, amount) => request(`/goals/${id}/contribute`, { method: "POST", body: { amount } }),
+
+  listBills: () => request("/bills"),
+  payBill: (id) => request(`/bills/${id}/pay`, { method: "POST" }),
+  updateBill: (id, body) => request(`/bills/${id}`, { method: "PATCH", body }),
+};
