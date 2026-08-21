@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import {
   Home, Plus, PieChart as PieIcon, Target, Menu, X, ChevronRight, ChevronLeft,
-  Wallet, Landmark, CreditCard, Smartphone, TrendingUp, TrendingDown, AlertTriangle,
+  Wallet, Landmark, CreditCard, Smartphone, TrendingUp,
   CheckCircle2, Lock, Fingerprint, Bell, Utensils, Car, ShoppingBag, Film, HeartPulse,
   Zap, ShoppingCart, Repeat, Receipt, ArrowUpRight, ArrowDownRight, Sparkles, Calendar,
   ChevronDown, Check, Eye, EyeOff, LogOut, Loader2, HelpCircle
@@ -81,12 +81,6 @@ const ACCOUNT_ICONS = { bank: Landmark, cash: Wallet, upi: Smartphone, credit: C
 // The API only stores real transactions (current + previous month by default),
 // so the chart's 4 earlier months are static filler purely for a fuller trend
 // line — swap this out once you have >2 months of real data.
-const FILLER_TREND = [
-  { month: "4mo ago", income: 68000, expense: 41200 },
-  { month: "3mo ago", income: 68000, expense: 46800 },
-  { month: "2mo ago", income: 71000, expense: 44500 },
-];
-
 /* ---------------------------------- data loading from the API ---------------------------------- */
 const norm = (doc) => ({ ...doc, id: doc._id });
 const normList = (list) => (list || []).map(norm);
@@ -112,7 +106,6 @@ async function loadAllData() {
     goals: normList(goalsRes.goals),
     bills: normList(billsRes.bills),
     monthlyFinances: normList(monthlyFinancesRes.finances),
-    trendHistory: FILLER_TREND,
     investments: meRes.user.investments,
     liabilities: meRes.user.liabilities,
     settings: meRes.user.settings,
@@ -200,7 +193,6 @@ function SectionLabel({ children, right }) {
 const TODAY = new Date();
 const ym = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 const monthOf = (dateStr) => dateStr.slice(0, 7);
-const isWeekend = (dateStr) => { const d = new Date(dateStr + "T12:00:00"); const w = d.getDay(); return w === 0 || w === 6; };
 const daysInMonth = (d) => new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
 const percentOf = (value, total) => total > 0 ? (value / total) * 100 : 0;
 
@@ -212,6 +204,7 @@ export default function App() {
   const [state, setState] = useState(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState(null);
+  const [bootstrapError, setBootstrapError] = useState(null);
   const [screen, setScreen] = useState("home");
   const [locked, setLocked] = useState(false);
   const [pinInput, setPinInput] = useState("");
@@ -222,16 +215,20 @@ export default function App() {
 
   const bootstrap = useCallback(async () => {
     setLoading(true);
+    setBootstrapError(null);
     try {
       const s = await loadAllData();
       setState(s);
       setLocked(!!(s.settings && s.settings.pinEnabled));
       if (!localStorage.getItem("ledger-tutorial-seen")) setTutorialOpen(true);
     } catch (err) {
-      // token invalid/expired, or API unreachable — send back to login
-      setToken(null);
-      setAuthed(false);
-      setState(null);
+      if (err.status === 401) {
+        setToken(null);
+        setAuthed(false);
+        setState(null);
+      } else {
+        setBootstrapError(err.message || "Could not load your ledger");
+      }
     } finally {
       setLoading(false);
     }
@@ -258,9 +255,15 @@ export default function App() {
     }));
   }, []);
 
-  const updateCategoryBudget = useCallback(async (id, budget) => {
-    const { category } = await api.updateCategory(id, { budget });
-    setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? norm(category) : c)) }));
+  const deleteTransaction = useCallback(async (transaction) => {
+    await api.deleteTransaction(transaction.id);
+    setState((prev) => ({
+      ...prev,
+      transactions: prev.transactions.filter((item) => item.id !== transaction.id),
+      accounts: prev.accounts.map((account) => account.id === accountId(transaction.account)
+        ? { ...account, balance: account.balance - transactionAccountDelta(transaction) }
+        : account),
+    }));
   }, []);
 
   const createGoal = useCallback(async (payload) => {
@@ -268,31 +271,56 @@ export default function App() {
     setState((prev) => ({ ...prev, goals: [...prev.goals, norm(goal)] }));
   }, []);
 
-  const addGoalFunds = useCallback(async (id, amount) => {
-    const { goal } = await api.contributeGoal(id, amount);
-    setState((prev) => ({ ...prev, goals: prev.goals.map((g) => (g.id === id ? norm(goal) : g)) }));
+  const addGoalFunds = useCallback(async (id, amount, account) => {
+    const { goal, account: updatedAccount } = await api.contributeGoal(id, amount, account);
+    setState((prev) => ({
+      ...prev,
+      goals: prev.goals.map((g) => (g.id === id ? norm(goal) : g)),
+      accounts: prev.accounts.map((item) => item.id === account ? norm(updatedAccount) : item),
+    }));
   }, []);
 
   const markBillPaid = useCallback(async (bill) => {
-    const { transaction } = await api.payBill(bill.id);
+    const { transaction, bill: updatedBill } = await api.payBill(bill.id);
     const normalized = norm(transaction);
     setState((prev) => ({
       ...prev,
       transactions: [normalized, ...prev.transactions],
+      bills: prev.bills.map((item) => item.id === bill.id ? norm(updatedBill) : item),
       accounts: prev.accounts.map((account) => account.id === accountId(normalized.account)
         ? { ...account, balance: account.balance + transactionAccountDelta(normalized) }
         : account),
     }));
   }, []);
 
-  const updateFinancials = useCallback(async (payload) => {
-    const { user } = await api.updateFinancials(payload);
-    setState((prev) => ({
-      ...prev,
-      investments: user.investments,
-      liabilities: user.liabilities,
-      user,
-    }));
+  const updateBill = useCallback(async (id, payload) => {
+    const { bill } = await api.updateBill(id, payload);
+    setState((prev) => ({ ...prev, bills: prev.bills.map((item) => item.id === id ? norm(bill) : item) }));
+  }, []);
+
+  const createAccount = useCallback(async (payload) => {
+    const { account } = await api.createAccount(payload);
+    setState((prev) => ({ ...prev, accounts: [...prev.accounts, norm(account)] }));
+  }, []);
+
+  const updateAccount = useCallback(async (id, payload) => {
+    const { account } = await api.updateAccount(id, payload);
+    setState((prev) => ({ ...prev, accounts: prev.accounts.map((item) => item.id === id ? norm(account) : item) }));
+  }, []);
+
+  const deleteAccount = useCallback(async (id) => {
+    await api.deleteAccount(id);
+    setState((prev) => ({ ...prev, accounts: prev.accounts.filter((item) => item.id !== id) }));
+  }, []);
+
+  const createBill = useCallback(async (payload) => {
+    const { bill } = await api.createBill(payload);
+    setState((prev) => ({ ...prev, bills: [...prev.bills, norm(bill)].sort((a, b) => a.dueDay - b.dueDay) }));
+  }, []);
+
+  const deleteBill = useCallback(async (id) => {
+    await api.deleteBill(id);
+    setState((prev) => ({ ...prev, bills: prev.bills.filter((item) => item.id !== id) }));
   }, []);
 
   const updateMonthlyFinance = useCallback(async (month, payload) => {
@@ -330,9 +358,15 @@ export default function App() {
     return (
       <PhoneFrame>
         {FONT_LINK}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", flexDirection: "column", gap: 10 }}>
-          <Loader2 className="spin" color={C.primary} />
-          <div className="ff-body" style={{ color: C.inkSoft, fontSize: 13 }}>Loading your ledger…</div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", flexDirection: "column", gap: 10, padding: 28, textAlign: "center" }}>
+          {bootstrapError ? <>
+            <div className="ff-body" style={{ color: C.ink, fontSize: 14, fontWeight: 700 }}>Could not load your ledger</div>
+            <div className="ff-body" style={{ color: C.inkSoft, fontSize: 12.5 }}>{bootstrapError}</div>
+            <button onClick={bootstrap} style={{ border: "none", borderRadius: 9, background: C.primaryDeep, color: "#fff", padding: "9px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Try again</button>
+          </> : <>
+            <Loader2 className="spin" color={C.primary} />
+            <div className="ff-body" style={{ color: C.inkSoft, fontSize: 13 }}>Loading your ledger…</div>
+          </>}
         </div>
       </PhoneFrame>
     );
@@ -345,7 +379,7 @@ export default function App() {
         <LockScreen
           pinInput={pinInput}
           setPinInput={setPinInput}
-          correctPin={state.settings.pin || "1234"}
+          verifyPin={api.verifyPin}
           onUnlock={() => { setLocked(false); setPinInput(""); }}
         />
       </PhoneFrame>
@@ -356,13 +390,13 @@ export default function App() {
     <PhoneFrame>
       {FONT_LINK}
       <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-        <div className="no-scrollbar" style={{ flex: 1, overflowY: "auto", paddingBottom: 84 }}>
+          <div className="no-scrollbar" style={{ flex: 1, overflowY: "auto", paddingBottom: 84 }}>
           {screen === "home" && <HomeScreen state={state} setScreen={setScreen} />}
           {screen === "add" && <AddScreen state={state} addTransaction={addTransaction} showToast={showToast} goBack={() => setScreen("home")} />}
-          {screen === "budgets" && <BudgetsScreen state={state} updateCategoryBudget={updateCategoryBudget} updateMonthlyFinance={updateMonthlyFinance} />}
-          {screen === "analytics" && <AnalyticsScreen state={state} />}
+          {screen === "budgets" && <BudgetsScreen state={state} updateMonthlyFinance={updateMonthlyFinance} showToast={showToast} />}
+          {screen === "analytics" && <AnalyticsScreen state={state} deleteTransaction={deleteTransaction} showToast={showToast} />}
           {screen === "goals" && <GoalsScreen state={state} createGoal={createGoal} addGoalFunds={addGoalFunds} showToast={showToast} />}
-          {screen === "more" && <MoreScreen state={state} togglePin={togglePin} markBillPaid={markBillPaid} updateFinancials={updateFinancials} updateMonthlyFinance={updateMonthlyFinance} logout={logout} showToast={showToast} setLocked={setLocked} openTutorial={() => setTutorialOpen(true)} />}
+          {screen === "more" && <MoreScreen state={state} togglePin={togglePin} markBillPaid={markBillPaid} updateBill={updateBill} createBill={createBill} deleteBill={deleteBill} updateMonthlyFinance={updateMonthlyFinance} logout={logout} showToast={showToast} setLocked={setLocked} openTutorial={() => setTutorialOpen(true)} />}
         </div>
         <BottomNav screen={screen} setScreen={setScreen} />
         {toast && <Toast text={toast} />}
@@ -492,15 +526,19 @@ function Toast({ text }) {
 }
 
 /* ---------------------------------- lock screen ---------------------------------- */
-function LockScreen({ pinInput, setPinInput, correctPin, onUnlock }) {
+function LockScreen({ pinInput, setPinInput, verifyPin, onUnlock }) {
   const [error, setError] = useState(false);
+  const [checking, setChecking] = useState(false);
   const press = (d) => {
     if (pinInput.length >= 4) return;
     const next = pinInput + d;
     setPinInput(next);
     if (next.length === 4) {
-      if (next === correctPin) setTimeout(onUnlock, 150);
-      else { setError(true); setTimeout(() => { setPinInput(""); setError(false); }, 500); }
+      setChecking(true);
+      verifyPin(next).then(onUnlock).catch(() => {
+        setError(true);
+        setTimeout(() => { setPinInput(""); setError(false); setChecking(false); }, 500);
+      });
     }
   };
   return (
@@ -518,19 +556,15 @@ function LockScreen({ pinInput, setPinInput, correctPin, onUnlock }) {
         ))}
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 64px)", gap: 16 }}>
-        {["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "fp"].map((d, i) =>
-          d === "" ? <div key={i} /> : d === "fp" ? (
-            <button key={i} onClick={onUnlock} style={{ width: 64, height: 64, borderRadius: 999, background: "rgba(255,255,255,0.08)", border: "none", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <Fingerprint size={22} />
-            </button>
-          ) : (
-            <button key={i} onClick={() => press(d)} className="ff-mono" style={{ width: 64, height: 64, borderRadius: 999, background: "rgba(255,255,255,0.08)", border: "none", color: "#fff", fontSize: 20 }}>
+        {["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", ""].map((d, i) =>
+          d === "" ? <div key={i} /> : (
+            <button key={i} disabled={checking} onClick={() => press(d)} className="ff-mono" style={{ width: 64, height: 64, borderRadius: 999, background: "rgba(255,255,255,0.08)", border: "none", color: "#fff", fontSize: 20 }}>
               {d}
             </button>
           )
         )}
       </div>
-      <div style={{ fontSize: 11, opacity: 0.55 }}>Demo PIN: {correctPin}</div>
+      <div style={{ fontSize: 11, opacity: 0.55 }}>{checking ? "Checking…" : "Your PIN is verified securely"}</div>
     </div>
   );
 }
@@ -576,13 +610,10 @@ function useMonthData(state, monthKey) {
 
 function HomeScreen({ state, setScreen }) {
   const curKey = ym(TODAY);
-  const prevDate = new Date(TODAY.getFullYear(), TODAY.getMonth() - 1, 1);
-  const prevKey = ym(prevDate);
   const cur = useMonthData(state, curKey);
-  const prev = useMonthData(state, prevKey);
 
   const monthly = monthlyRecord(state, curKey);
-  const totalBudget = monthly ? monthly.budget : state.categories.reduce((s, c) => s + c.budget, 0);
+  const totalBudget = monthly?.budget ?? state.categories.reduce((s, c) => s + c.budget, 0);
   const dim = daysInMonth(TODAY);
   const dayOfMonth = TODAY.getDate();
   const daysLeft = Math.max(1, dim - dayOfMonth + 1);
@@ -591,36 +622,7 @@ function HomeScreen({ state, setScreen }) {
   const budgetUsedPct = percentOf(cur.expense, totalBudget);
 
   const liveNetWorth = useMemo(() => calculateNetWorth(state), [state]);
-  const netWorth = monthly?.netWorth ?? liveNetWorth;
-
-  const topCats = Object.entries(cur.byCategory).sort((a, b) => b[1] - a[1]).slice(0, 3);
-
-  const insight = useMemo(() => {
-    const diffs = Object.keys(cur.byCategory).map((cat) => {
-      const now = cur.byCategory[cat] || 0;
-      const before = prev.byCategory[cat] || 0;
-      const pct = before > 0 ? ((now - before) / before) * 100 : (now > 0 ? 100 : 0);
-      return { cat, pct, now, before };
-    }).filter((d) => d.now > 300);
-    diffs.sort((a, b) => b.pct - a.pct);
-    return diffs[0];
-  }, [cur, prev]);
-
-  const weekendVsWeekday = useMemo(() => {
-    const expenseTxs = cur.txs.filter((t) => t.type === "expense");
-    const wknd = expenseTxs.filter((t) => isWeekend(t.date));
-    const wkdy = expenseTxs.filter((t) => !isWeekend(t.date));
-    const wknd_days = new Set(wknd.map((t) => t.date)).size || 1;
-    const wkdy_days = new Set(wkdy.map((t) => t.date)).size || 1;
-    const wknd_avg = wknd.reduce((s, t) => s + t.amount, 0) / wknd_days;
-    const wkdy_avg = wkdy.reduce((s, t) => s + t.amount, 0) / wkdy_days || 1;
-    return wkdy_avg > 0 ? wknd_avg / wkdy_avg : 0;
-  }, [cur]);
-
-  const alerts = state.categories.map((c) => {
-    const spent = cur.byCategory[c.name] || 0;
-    return { ...c, spent, pct: percentOf(spent, c.budget) };
-  }).filter((c) => c.pct >= 80);
+  const netWorth = liveNetWorth;
 
   const recent = [...cur.txs].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 5);
 
@@ -662,43 +664,6 @@ function HomeScreen({ state, setScreen }) {
         </Card>
       </div>
 
-      {alerts.length > 0 && (
-        <div style={{ padding: "16px 20px 0" }}>
-          <SectionLabel>Budget alerts</SectionLabel>
-          {alerts.map((a) => (
-            <Card key={a.id} style={{ marginBottom: 8, borderColor: a.pct >= 100 ? C.brick : C.amber }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <AlertTriangle size={15} color={a.pct >= 100 ? C.brick : C.amber} />
-                  <span style={{ fontSize: 13.5, fontWeight: 600 }}>{a.name}</span>
-                </div>
-                <span className="ff-mono" style={{ fontSize: 12.5, color: C.inkSoft }}>{INR(a.spent)} / {INR(a.budget)}</span>
-              </div>
-              <ProgressBar pct={a.pct} tone={a.pct >= 100 ? "brick" : "amber"} />
-            </Card>
-          ))}
-        </div>
-      )}
-
-      <div style={{ padding: "16px 20px 0" }}>
-        <SectionLabel>Smart insights</SectionLabel>
-        <div className="no-scrollbar" style={{ display: "flex", gap: 10, overflowX: "auto" }}>
-          {insight && (
-            <InsightCard icon={insight.pct >= 0 ? TrendingUp : TrendingDown} tone={insight.pct >= 0 ? "amber" : "primary"}>
-              You spent {Math.abs(Math.round(insight.pct))}% {insight.pct >= 0 ? "more" : "less"} on {insight.cat} this month
-            </InsightCard>
-          )}
-          {topCats[0] && (
-            <InsightCard icon={PieIcon} tone="default">
-              Your highest expense is {topCats[0][0]} ({Math.round((topCats[0][1] / cur.expense) * 100)}% of spending)
-            </InsightCard>
-          )}
-          <InsightCard icon={Calendar} tone="default">
-            Weekend spending is {weekendVsWeekday.toFixed(1)}x weekdays this month
-          </InsightCard>
-        </div>
-      </div>
-
       <div style={{ padding: "16px 20px 0" }}>
         <SectionLabel right={<span onClick={() => setScreen("analytics")} style={{ fontSize: 12, color: C.primary, fontWeight: 600, cursor: "pointer" }}>See all</span>}>
           Recent transactions
@@ -722,17 +687,6 @@ function HomeScreen({ state, setScreen }) {
         </Card>
       </div>
       <div style={{ height: 10 }} />
-    </div>
-  );
-}
-
-function InsightCard({ icon: Icon, children, tone }) {
-  const bg = tone === "amber" ? C.amberSoft : tone === "primary" ? C.primarySoft : C.paperDim;
-  const fg = tone === "amber" ? "#8A5424" : tone === "primary" ? C.primaryDeep : C.ink;
-  return (
-    <div style={{ minWidth: 200, maxWidth: 200, background: bg, borderRadius: 16, padding: 14, flexShrink: 0 }}>
-      <Icon size={16} color={fg} />
-      <div style={{ fontSize: 12.5, fontWeight: 500, color: fg, marginTop: 8, lineHeight: 1.4 }}>{children}</div>
     </div>
   );
 }
@@ -873,13 +827,17 @@ function AddScreen({ state, addTransaction, showToast, goBack }) {
 /* =========================================================================================
    BUDGETS
    ========================================================================================= */
-function BudgetsScreen({ state, updateCategoryBudget, updateMonthlyFinance }) {
+function BudgetsScreen({ state, updateMonthlyFinance, showToast }) {
   const [selectedMonth, setSelectedMonth] = useState(ym(TODAY));
   const cur = useMonthData(state, selectedMonth);
   const [editing, setEditing] = useState(null);
   const [draft, setDraft] = useState("");
   const monthly = monthlyRecord(state, selectedMonth);
   const categoryBudgetTotal = state.categories.reduce((s, c) => s + c.budget, 0);
+  const monthlyCategoryBudgets = monthly?.categoryBudgets || state.categories.map((category) => ({ name: category.name, amount: category.budget }));
+  const budgetCategories = [...new Set([...state.categories.map((category) => category.name), ...monthlyCategoryBudgets.map((item) => item.name)])];
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [newCategoryAmount, setNewCategoryAmount] = useState("");
   const [monthlyBudgetDraft, setMonthlyBudgetDraft] = useState(String(monthly?.budget ?? categoryBudgetTotal));
 
   useEffect(() => {
@@ -889,17 +847,28 @@ function BudgetsScreen({ state, updateCategoryBudget, updateMonthlyFinance }) {
   const totalBudget = monthly?.budget ?? categoryBudgetTotal;
   const totalSpent = cur.expense;
 
-  const saveBudget = (id) => {
-    const val = parseFloat(draft);
-    setEditing(null);
-    if (!Number.isFinite(val) || val < 0) return;
-    updateCategoryBudget(id, val);
-  };
-
-  const saveMonthlyBudget = () => {
+  const saveMonthlyBudget = async () => {
     const value = Number(monthlyBudgetDraft);
     if (!Number.isFinite(value) || value < 0) return;
-    updateMonthlyFinance(selectedMonth, { budget: value });
+    try { await updateMonthlyFinance(selectedMonth, { budget: value }); showToast("Monthly budget saved"); }
+    catch (err) { showToast(err.message || "Could not save monthly budget"); }
+  };
+  const categoryBudgetValue = (name) => monthlyCategoryBudgets.find((item) => item.name === name)?.amount ?? 0;
+  const saveCategoryBudget = async (name, value) => {
+    const amount = Number(value);
+    if (!Number.isFinite(amount) || amount < 0) return;
+    const next = state.categories.map((category) => ({ name: category.name, amount: category.name === name ? amount : categoryBudgetValue(category.name) }));
+    try { await updateMonthlyFinance(selectedMonth, { categoryBudgets: next }); setEditing(null); showToast("Category budget saved"); }
+    catch (err) { showToast(err.message || "Could not save category budget"); }
+  };
+  const addMonthlyCategory = async () => {
+    const name = newCategoryName.trim();
+    const amount = Number(newCategoryAmount);
+    if (!name || !Number.isFinite(amount) || amount < 0 || budgetCategories.includes(name)) { showToast("Enter a new category and valid budget"); return; }
+    try {
+      await updateMonthlyFinance(selectedMonth, { categoryBudgets: [...monthlyCategoryBudgets, { name, amount }] });
+      setNewCategoryName(""); setNewCategoryAmount(""); showToast("Category added for this month");
+    } catch (err) { showToast(err.message || "Could not add category"); }
   };
 
   return (
@@ -924,16 +893,27 @@ function BudgetsScreen({ state, updateCategoryBudget, updateMonthlyFinance }) {
           </div>
         </Card>
 
-        {state.categories.map((c) => {
+        <Card style={{ marginBottom: 10 }}>
+          <SectionLabel>Add category for {monthTitle(selectedMonth)}</SectionLabel>
+          <div style={{ display: "flex", gap: 7 }}>
+            <input placeholder="Category name" value={newCategoryName} onChange={(event) => setNewCategoryName(event.target.value)} style={{ flex: 1, minWidth: 0, padding: "8px 9px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12 }} />
+            <input className="ff-mono" type="number" min="0" placeholder="Budget" value={newCategoryAmount} onChange={(event) => setNewCategoryAmount(event.target.value)} style={{ width: 90, padding: "8px 9px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12 }} />
+            <button onClick={addMonthlyCategory} style={{ border: "none", borderRadius: 8, background: C.primaryDeep, color: "#fff", padding: "0 10px", fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}><Plus size={14} /></button>
+          </div>
+        </Card>
+
+        {budgetCategories.map((categoryName) => {
+          const c = { name: categoryName, id: categoryName };
           const spent = cur.byCategory[c.name] || 0;
-            const pct = percentOf(spent, c.budget);
+            const budgetAmount = categoryBudgetValue(c.name);
+            const pct = percentOf(spent, budgetAmount);
           const tone = pct >= 100 ? "brick" : pct >= 80 ? "amber" : "primary";
           return (
             <Card key={c.id} style={{ marginBottom: 10 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-                  <div style={{ width: 32, height: 32, borderRadius: 9, background: CATEGORY_COLORS[c.name] + "22", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                    <CategoryIcon name={c.name} size={15} color={CATEGORY_COLORS[c.name]} />
+                  <div style={{ width: 32, height: 32, borderRadius: 9, background: (CATEGORY_COLORS[c.name] || C.primary) + "22", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <CategoryIcon name={c.name} size={15} color={CATEGORY_COLORS[c.name] || C.primary} />
                   </div>
                   <div style={{ fontSize: 13.5, fontWeight: 600 }}>{c.name}</div>
                   {pct >= 80 && <Pill tone={pct >= 100 ? "brick" : "amber"}>{pct >= 100 ? "Over" : `${Math.round(pct)}%`}</Pill>}
@@ -941,13 +921,13 @@ function BudgetsScreen({ state, updateCategoryBudget, updateMonthlyFinance }) {
                 {editing === c.id ? (
                   <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                     <input autoFocus className="ff-mono" value={draft} onChange={(e) => setDraft(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && saveBudget(c.id)}
+                      onKeyDown={(e) => e.key === "Enter" && saveCategoryBudget(c.name, draft)}
                       style={{ width: 68, padding: "4px 6px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12.5 }} />
-                    <Check size={16} color={C.primary} style={{ cursor: "pointer" }} onClick={() => saveBudget(c.id)} />
+                    <Check size={16} color={C.primary} style={{ cursor: "pointer" }} onClick={() => saveCategoryBudget(c.name, draft)} />
                   </div>
                 ) : (
-                  <div onClick={() => { setEditing(c.id); setDraft(String(c.budget)); }} className="ff-mono" style={{ fontSize: 12.5, color: C.inkSoft, cursor: "pointer" }}>
-                    {INR(spent)} / {INR(c.budget)}
+                  <div onClick={() => { setEditing(c.id); setDraft(String(budgetAmount)); }} className="ff-mono" style={{ fontSize: 12.5, color: C.inkSoft, cursor: "pointer" }}>
+                    {INR(spent)} / {INR(budgetAmount)}
                   </div>
                 )}
               </div>
@@ -964,16 +944,24 @@ function BudgetsScreen({ state, updateCategoryBudget, updateMonthlyFinance }) {
 /* =========================================================================================
    ANALYTICS
    ========================================================================================= */
-function AnalyticsScreen({ state }) {
+function AnalyticsScreen({ state, deleteTransaction, showToast }) {
   const curKey = ym(TODAY);
   const cur = useMonthData(state, curKey);
 
   const pieData = Object.entries(cur.byCategory).map(([name, value]) => ({ name, value, color: CATEGORY_COLORS[name] || C.primary }));
 
-  const curMonthLabel = TODAY.toLocaleDateString("en-IN", { month: "short" });
   const trend = useMemo(() => {
-    return [...state.trendHistory, { month: curMonthLabel, income: cur.income, expense: cur.expense }];
-  }, [state.trendHistory, cur, curMonthLabel]);
+    return Array.from({ length: 5 }, (_, index) => {
+      const date = new Date(TODAY.getFullYear(), TODAY.getMonth() - (4 - index), 1);
+      const month = ym(date);
+      const rows = state.transactions.filter((transaction) => monthOf(transaction.date) === month);
+      return {
+        month: date.toLocaleDateString("en-IN", { month: "short" }),
+        income: rows.filter((transaction) => transaction.type === "income").reduce((sum, transaction) => sum + transaction.amount, 0),
+        expense: rows.filter((transaction) => transaction.type === "expense").reduce((sum, transaction) => sum + transaction.amount, 0),
+      };
+    });
+  }, [state.transactions]);
 
   const savingsRate = cur.income > 0 ? Math.round(((cur.income - cur.expense) / cur.income) * 100) : 0;
   const topCats = Object.entries(cur.byCategory).sort((a, b) => b[1] - a[1]).slice(0, 3);
@@ -1054,6 +1042,24 @@ function AnalyticsScreen({ state }) {
               : "Nice pace — you're saving comfortably. Consider auto-moving the surplus into your goals."}
           </div>
         </Card>
+        <SectionLabel>Transactions this month</SectionLabel>
+        <Card style={{ marginBottom: 10, padding: 6 }}>
+          {cur.txs.length === 0 && <div style={{ padding: 14, fontSize: 12.5, color: C.inkSoft, textAlign: "center" }}>No transactions this month.</div>}
+          {[...cur.txs].sort((a, b) => (a.date < b.date ? 1 : -1)).map((transaction) => (
+            <div key={transaction.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 7px", borderBottom: `1px solid ${C.paperDim}` }}>
+              <CategoryIcon name={transaction.category} size={15} color={CATEGORY_COLORS[transaction.category] || C.primary} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>{transaction.category}</div>
+                <div style={{ fontSize: 10.5, color: C.inkSoft }}>{transaction.date} · {transaction.note || "No note"}</div>
+              </div>
+              <span className="ff-mono" style={{ fontSize: 12, color: transaction.type === "income" ? C.primary : C.ink }}>{transaction.type === "income" ? "+" : "-"}{INR(transaction.amount)}</span>
+              <button aria-label="Delete transaction" onClick={async () => {
+                if (!window.confirm("Delete this transaction?")) return;
+                try { await deleteTransaction(transaction); showToast("Transaction deleted"); } catch (err) { showToast(err.message || "Could not delete transaction"); }
+              }} style={{ border: "none", background: "transparent", color: C.brick, cursor: "pointer", padding: 3 }}><X size={14} /></button>
+            </div>
+          ))}
+        </Card>
       </div>
       <div style={{ height: 10 }} />
     </div>
@@ -1081,6 +1087,9 @@ function GoalsScreen({ state, createGoal, addGoalFunds, showToast }) {
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");
   const [deadline, setDeadline] = useState("2027-01-01");
+  const [contributing, setContributing] = useState(null);
+  const [contributionAmount, setContributionAmount] = useState("1000");
+  const [contributionAccount, setContributionAccount] = useState(state.accounts[0]?.id || "");
 
   const submitGoal = async () => {
     const t = parseFloat(target);
@@ -1094,9 +1103,12 @@ function GoalsScreen({ state, createGoal, addGoalFunds, showToast }) {
     }
   };
 
-  const contribute = async (id, amt) => {
+  const contribute = async (id) => {
+    const amt = Number(contributionAmount);
+    if (!Number.isFinite(amt) || amt <= 0 || !contributionAccount) { showToast("Enter an amount and choose an account"); return; }
     try {
-      await addGoalFunds(id, amt);
+      await addGoalFunds(id, amt, contributionAccount);
+      setContributing(null);
       showToast(`Added ${INR(amt)} to goal`);
     } catch (err) {
       showToast(err.message || "Could not update goal");
@@ -1140,8 +1152,19 @@ function GoalsScreen({ state, createGoal, addGoalFunds, showToast }) {
               </div>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 12, background: C.primarySoft, borderRadius: 10, padding: "8px 12px" }}>
                 <span style={{ fontSize: 11.5, color: C.primaryDeep, fontWeight: 600 }}>Save {INR(monthlyNeeded)}/month to hit this goal</span>
-                <button onClick={() => contribute(g.id, 1000)} style={{ border: "none", background: C.primaryDeep, color: "#fff", borderRadius: 8, padding: "5px 10px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>+₹1,000</button>
+                <button onClick={() => setContributing(contributing === g.id ? null : g.id)} style={{ border: "none", background: C.primaryDeep, color: "#fff", borderRadius: 8, padding: "5px 10px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Add money</button>
               </div>
+              {contributing === g.id && (
+                <div style={{ display: "flex", gap: 6, marginTop: 9 }}>
+                  <input className="ff-mono" type="number" min="1" value={contributionAmount} onChange={(event) => setContributionAmount(event.target.value)}
+                    style={{ width: 90, padding: "7px 8px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12 }} />
+                  <select value={contributionAccount} onChange={(event) => setContributionAccount(event.target.value)}
+                    style={{ flex: 1, minWidth: 0, padding: "7px 8px", borderRadius: 8, border: `1px solid ${C.line}`, background: C.card, fontSize: 12 }}>
+                    {state.accounts.filter((account) => account.type !== "credit").map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
+                  </select>
+                  <button onClick={() => contribute(g.id)} style={{ border: "none", borderRadius: 8, background: C.primary, color: "#fff", padding: "0 9px", fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}>Save</button>
+                </div>
+              )}
             </Card>
           );
         })}
@@ -1151,21 +1174,130 @@ function GoalsScreen({ state, createGoal, addGoalFunds, showToast }) {
   );
 }
 
+function AccountManager({ assets, liabilities, selectedMonth, updateMonthlyFinance, showToast }) {
+  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState({ name: "", type: "bank", balance: "" });
+  const [editing, setEditing] = useState(null);
+  const [liabilityAdding, setLiabilityAdding] = useState(false);
+  const [liabilityEditing, setLiabilityEditing] = useState(null);
+  const [liabilityDraft, setLiabilityDraft] = useState({ name: "", amount: "" });
+  const [liabilityRows, setLiabilityRows] = useState(() => liabilities.map((item) => ({ ...item })));
+
+  useEffect(() => {
+    setLiabilityRows(liabilities.map((item) => ({ ...item })));
+    setLiabilityDraft({ name: "", amount: "" });
+    setLiabilityAdding(false);
+    setLiabilityEditing(null);
+  }, [liabilities, selectedMonth]);
+
+  const save = async () => {
+    const payload = { name: draft.name.trim(), type: draft.type, amount: Number(draft.balance) };
+    if (!payload.name || !Number.isFinite(payload.amount) || payload.amount < 0) { showToast("Enter an asset name and valid amount"); return; }
+    try {
+      const next = assets.map((asset, index) => index === editing ? payload : asset);
+      if (editing === null) next.push(payload);
+      await updateMonthlyFinance(selectedMonth, { assets: next });
+      setDraft({ name: "", type: "bank", balance: "" }); setEditing(null); setAdding(false); showToast("Asset saved");
+    } catch (err) { showToast(err.message || "Could not save asset"); }
+  };
+
+  const saveLiability = async () => {
+    const item = { name: liabilityDraft.name.trim(), amount: Number(liabilityDraft.amount) };
+    if (!item.name || !Number.isFinite(item.amount) || item.amount < 0) {
+      showToast("Enter a liability name and valid outstanding amount");
+      return;
+    }
+    const next = liabilityEditing === null
+      ? [...liabilityRows, item]
+      : liabilityRows.map((entry, index) => index === liabilityEditing ? item : entry);
+    try {
+      await updateMonthlyFinance(selectedMonth, { liabilities: next });
+      setLiabilityRows(next);
+      setLiabilityDraft({ name: "", amount: "" });
+      setLiabilityAdding(false);
+      setLiabilityEditing(null);
+      showToast("Liability saved");
+    } catch (err) {
+      showToast(err.message || "Could not save liability");
+    }
+  };
+
+  const removeLiability = async (index) => {
+    const next = liabilityRows.filter((_, itemIndex) => itemIndex !== index);
+    try {
+      await updateMonthlyFinance(selectedMonth, { liabilities: next });
+      setLiabilityRows(next);
+      showToast("Liability removed");
+    } catch (err) {
+      showToast(err.message || "Could not remove liability");
+    }
+  };
+
+  const saveMonthlySnapshot = async () => {
+    const netWorth = assets.reduce((sum, asset) => sum + Number(asset.amount), 0)
+      - liabilityRows.reduce((sum, liability) => sum + Number(liability.amount), 0);
+    try {
+      await updateMonthlyFinance(selectedMonth, { netWorth, assets, liabilities: liabilityRows });
+      showToast(`Snapshot saved for ${monthTitle(selectedMonth)}`);
+    } catch (err) {
+      showToast(err.message || "Could not save monthly snapshot");
+    }
+  };
+
+  return (
+    <>
+      <SectionLabel right={<button onClick={() => { setAdding(!adding); setEditing(null); }} style={{ border: "none", background: C.primarySoft, color: C.primaryDeep, borderRadius: 7, padding: "5px 8px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}><Plus size={12} /> Add asset</button>}>Your assets</SectionLabel>
+      {adding && <Card style={{ marginBottom: 12 }}>
+        <input placeholder="Asset name (e.g. Savings account)" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} style={{ width: "100%", padding: "9px 10px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12.5, marginBottom: 8 }} />
+        <div style={{ display: "flex", gap: 7 }}>
+          <select value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value })} style={{ flex: 1, padding: "8px", borderRadius: 8, border: `1px solid ${C.line}`, background: C.card, fontSize: 12 }}><option value="bank">Bank</option><option value="cash">Cash</option><option value="upi">UPI</option><option value="investment">Investment</option></select>
+          <input type="number" min="0" placeholder="Balance" value={draft.balance} onChange={(e) => setDraft({ ...draft, balance: e.target.value })} style={{ flex: 1, padding: "8px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12 }} />
+        </div>
+        <button onClick={save} style={{ width: "100%", marginTop: 9, padding: "9px", border: "none", borderRadius: 8, background: C.primaryDeep, color: "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>{editing !== null ? "Save asset" : "Add asset"}</button>
+      </Card>}
+      {assets.map((asset, index) => <Card key={`${asset.name}-${index}`} style={{ marginBottom: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 9 }}><span style={{ flex: 1, fontSize: 13, fontWeight: 700 }}>{asset.name}</span><span className="ff-mono" style={{ fontSize: 12 }}>{INR(asset.amount)}</span><button onClick={() => { setDraft({ name: asset.name, type: asset.type, balance: String(asset.amount) }); setEditing(index); setAdding(true); }} style={{ border: "none", background: "transparent", color: C.primary, cursor: "pointer" }}><Check size={15} /></button><button onClick={async () => { if (!window.confirm("Delete this asset?")) return; try { await updateMonthlyFinance(selectedMonth, { assets: assets.filter((_, assetIndex) => assetIndex !== index) }); showToast("Asset deleted"); } catch (err) { showToast(err.message || "Could not delete asset"); } }} style={{ border: "none", background: "transparent", color: C.brick, cursor: "pointer" }}><X size={15} /></button></div>
+      </Card>)}
+      <SectionLabel right={<button onClick={() => { setLiabilityAdding(true); setLiabilityEditing(null); setLiabilityDraft({ name: "", amount: "" }); }} style={{ border: "none", background: C.primarySoft, color: C.primaryDeep, borderRadius: 7, padding: "5px 8px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}><Plus size={12} /> Add liability</button>}>Your liabilities</SectionLabel>
+      <Card style={{ marginBottom: 10 }}>
+        {liabilityRows.length === 0 && <div style={{ padding: "4px 0 10px", fontSize: 12, color: C.inkSoft }}>No liabilities added for this month.</div>}
+        {liabilityRows.map((item, index) => (
+          <div key={index} style={{ display: "flex", alignItems: "center", gap: 7, padding: "7px 0", borderBottom: `1px solid ${C.paperDim}` }}>
+            <span style={{ flex: 1, fontSize: 12.5 }}>{item.name}</span>
+            <span className="ff-mono" style={{ fontSize: 12 }}>{INR(item.amount)}</span>
+            <button aria-label="Edit liability" onClick={() => { setLiabilityDraft({ name: item.name, amount: String(item.amount) }); setLiabilityEditing(index); setLiabilityAdding(true); }} style={{ border: "none", background: "transparent", color: C.primary, cursor: "pointer" }}><Check size={15} /></button>
+            <button aria-label="Remove liability" onClick={() => removeLiability(index)} style={{ border: "none", background: "transparent", color: C.brick, cursor: "pointer" }}><X size={15} /></button>
+          </div>
+        ))}
+        {liabilityAdding && <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
+          <input placeholder="Liability name" value={liabilityDraft.name} onChange={(event) => setLiabilityDraft({ ...liabilityDraft, name: event.target.value })} style={{ flex: 1, minWidth: 0, padding: "8px 9px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12 }} />
+          <input className="ff-mono" type="number" min="0" placeholder="Outstanding amount" value={liabilityDraft.amount} onChange={(event) => setLiabilityDraft({ ...liabilityDraft, amount: event.target.value })} style={{ width: 120, padding: "8px 9px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12 }} />
+          <button onClick={saveLiability} style={{ border: "none", borderRadius: 8, background: C.primary, color: "#fff", padding: "0 9px", fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}>{liabilityEditing === null ? "Add" : "Save"}</button>
+        </div>}
+      </Card>
+      <Card style={{ marginBottom: 10, background: C.paperDim, border: "none" }}>
+        <div style={{ fontSize: 11.5, color: C.inkSoft, marginBottom: 8 }}>Optional: save this month's asset and liability totals as a historical net-worth snapshot.</div>
+        <button onClick={saveMonthlySnapshot} style={{ width: "100%", padding: "8px 0", border: "none", borderRadius: 8, background: C.primarySoft, color: C.primaryDeep, fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}>Save monthly snapshot</button>
+      </Card>
+    </>
+  );
+}
+
 /* =========================================================================================
    MORE: Bills, Net worth, Security, RN/Integration notes
    ========================================================================================= */
-function MoreScreen({ state, togglePin, markBillPaid, updateFinancials, updateMonthlyFinance, logout, showToast, setLocked, openTutorial }) {
+function MoreScreen({ state, togglePin, markBillPaid, updateBill, createBill, deleteBill, updateMonthlyFinance, logout, showToast, setLocked, openTutorial }) {
   const [tab, setTab] = useState("bills");
   const [selectedMonth, setSelectedMonth] = useState(ym(TODAY));
-  const [investmentDraft, setInvestmentDraft] = useState(String(state.investments));
-  const [liabilityDraft, setLiabilityDraft] = useState(() => state.liabilities.map((liability) => ({ ...liability })));
   const monthly = monthlyRecord(state, selectedMonth);
-  const liveNetWorth = calculateNetWorth(state);
-  const [monthlyNetWorthDraft, setMonthlyNetWorthDraft] = useState(String(monthly?.netWorth ?? liveNetWorth));
+  const defaultMonthlyAssets = monthly?.assets ?? [...state.accounts.filter((account) => account.type !== "credit").map((account) => ({ name: account.name, type: account.type, amount: account.balance })), { name: "Investments", type: "investment", amount: state.investments }];
+  const [monthlyAssetDraft, setMonthlyAssetDraft] = useState(defaultMonthlyAssets.map((asset) => ({ ...asset })));
+  const [billEditor, setBillEditor] = useState(null);
+  const [billDraft, setBillDraft] = useState({ name: "", amount: "", dueDay: "1", category: "Utilities", reminder: true });
 
   useEffect(() => {
-    setMonthlyNetWorthDraft(String(monthly?.netWorth ?? liveNetWorth));
-  }, [selectedMonth, monthly?.netWorth, liveNetWorth]);
+    setMonthlyAssetDraft((monthly?.assets ?? [...state.accounts.filter((account) => account.type !== "credit").map((account) => ({ name: account.name, type: account.type, amount: account.balance })), { name: "Investments", type: "investment", amount: state.investments }]).map((asset) => ({ ...asset })));
+  }, [selectedMonth, monthly?.assets, state.accounts, state.investments]);
   const handleTogglePin = async () => {
     try {
       const enabling = !state.settings.pinEnabled;
@@ -1183,53 +1315,40 @@ function MoreScreen({ state, togglePin, markBillPaid, updateFinancials, updateMo
       showToast(err.message || "Could not mark bill paid");
     }
   };
-
-  const saveFinancials = async () => {
-    const investments = Number(investmentDraft);
-    const liabilities = liabilityDraft
-      .map((liability) => ({ name: liability.name.trim(), amount: Number(liability.amount) }))
-      .filter((liability) => liability.name || liability.amount);
-    if (!Number.isFinite(investments) || investments < 0 || liabilities.some((liability) => (
-      !liability.name || !Number.isFinite(liability.amount) || liability.amount < 0
-    ))) {
-      showToast("Enter valid non-negative financial values");
-      return;
-    }
+  const handleToggleReminder = async (bill) => {
     try {
-      await updateFinancials({ investments, liabilities });
-      showToast("Net worth details saved");
+      await updateBill(bill.id, { reminder: !bill.reminder });
+      showToast(bill.reminder ? "Reminder turned off" : "Reminder turned on");
     } catch (err) {
-      showToast(err.message || "Could not save net worth details");
+      showToast(err.message || "Could not update reminder");
     }
   };
-
-  const saveMonthlyNetWorth = async () => {
-    const netWorth = Number(monthlyNetWorthDraft);
-    if (!Number.isFinite(netWorth)) {
-      showToast("Enter a valid net worth");
-      return;
-    }
+  const saveBill = async () => {
+    const payload = { name: billDraft.name.trim(), amount: Number(billDraft.amount), dueDay: Number(billDraft.dueDay), category: billDraft.category, reminder: billDraft.reminder, autoEntry: false };
+    if (!payload.name || !Number.isFinite(payload.amount) || payload.amount <= 0 || !Number.isInteger(payload.dueDay) || payload.dueDay < 1 || payload.dueDay > 31) { showToast("Enter a name, amount and due day"); return; }
     try {
-      await updateMonthlyFinance(selectedMonth, { netWorth });
-      showToast(`Net worth saved for ${monthTitle(selectedMonth)}`);
-    } catch (err) {
-      showToast(err.message || "Could not save monthly net worth");
-    }
+      if (billEditor && billEditor !== "new") await updateBill(billEditor, payload);
+      else await createBill(payload);
+      setBillEditor(null); setBillDraft({ name: "", amount: "", dueDay: "1", category: "Utilities", reminder: true }); showToast("Bill saved");
+    } catch (err) { showToast(err.message || "Could not save bill"); }
   };
 
-  const bankAssets = state.accounts.filter((a) => a.type !== "credit").reduce((s, a) => s + a.balance, 0);
+
+  const displayedAssets = monthly?.assets ?? monthlyAssetDraft;
+  const bankAssets = displayedAssets.filter((asset) => asset.type !== "investment").reduce((sum, asset) => sum + asset.amount, 0);
   const creditDue = Math.abs(state.accounts.filter((a) => a.type === "credit").reduce((s, a) => s + a.balance, 0));
-  const otherLiab = state.liabilities.reduce((s, l) => s + l.amount, 0);
-  const totalAssets = bankAssets + state.investments;
+  const displayedLiabilities = monthly?.liabilities ?? state.liabilities;
+  const otherLiab = displayedLiabilities.reduce((s, l) => s + l.amount, 0);
+  const totalAssets = displayedAssets.reduce((sum, asset) => sum + asset.amount, 0);
   const totalLiab = creditDue + otherLiab;
-  const netWorth = monthly?.netWorth ?? liveNetWorth;
+  const netWorth = totalAssets - totalLiab;
 
   return (
     <div>
       <TopBar title="More" subtitle="Bills, net worth & settings" right={<MonthPicker value={selectedMonth} onChange={setSelectedMonth} />} />
       <div style={{ padding: "0 20px" }}>
         <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
-          {[["bills", "Bills"], ["networth", "Net worth"], ["settings", "Settings"]].map(([k, l]) => (
+          {[["assets", "Assets & Liabilities"], ["bills", "Bills"], ["networth", "Net worth"], ["settings", "Settings"]].map(([k, l]) => (
             <button key={k} onClick={() => setTab(k)} style={{
               flex: 1, padding: "8px 0", borderRadius: 10, border: "none", cursor: "pointer",
               background: tab === k ? C.primaryDeep : C.paperDim, color: tab === k ? "#fff" : C.inkSoft, fontSize: 12, fontWeight: 700,
@@ -1237,11 +1356,19 @@ function MoreScreen({ state, togglePin, markBillPaid, updateFinancials, updateMo
           ))}
         </div>
 
+        {tab === "assets" && <AccountManager assets={monthlyAssetDraft} liabilities={monthly?.liabilities ?? state.liabilities} selectedMonth={selectedMonth} updateMonthlyFinance={updateMonthlyFinance} showToast={showToast} />}
+
         {tab === "bills" && (
           <>
-            <SectionLabel>Recurring bills & subscriptions</SectionLabel>
+            <SectionLabel right={<button onClick={() => { setBillEditor("new"); setBillDraft({ name: "", amount: "", dueDay: "1", category: "Utilities", reminder: true }); }} style={{ border: "none", background: C.primarySoft, color: C.primaryDeep, borderRadius: 7, padding: "5px 8px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}><Plus size={12} /> Add bill</button>}>Recurring bills & subscriptions</SectionLabel>
+            {billEditor && <Card style={{ marginBottom: 12 }}>
+              <input placeholder="Bill name" value={billDraft.name} onChange={(e) => setBillDraft({ ...billDraft, name: e.target.value })} style={{ width: "100%", padding: "9px 10px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12.5, marginBottom: 8 }} />
+              <div style={{ display: "flex", gap: 7 }}><input type="number" min="1" placeholder="Amount" value={billDraft.amount} onChange={(e) => setBillDraft({ ...billDraft, amount: e.target.value })} style={{ flex: 1, padding: "8px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12 }} /><input type="number" min="1" max="31" placeholder="Due day" value={billDraft.dueDay} onChange={(e) => setBillDraft({ ...billDraft, dueDay: e.target.value })} style={{ width: 90, padding: "8px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12 }} /><select value={billDraft.category} onChange={(e) => setBillDraft({ ...billDraft, category: e.target.value })} style={{ flex: 1, padding: "8px", borderRadius: 8, border: `1px solid ${C.line}`, background: C.card, fontSize: 12 }}>{state.categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}</select></div>
+              <div style={{ display: "flex", gap: 7, marginTop: 9 }}><button onClick={saveBill} style={{ flex: 1, padding: "9px", border: "none", borderRadius: 8, background: C.primaryDeep, color: "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Save bill</button><button onClick={() => setBillEditor(null)} style={{ flex: 1, padding: "9px", border: `1px solid ${C.line}`, borderRadius: 8, background: "transparent", color: C.inkSoft, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Cancel</button></div>
+            </Card>}
             {state.bills.map((b) => {
               const daysToDue = b.dueDay - TODAY.getDate();
+              const paidThisMonth = b.lastPaidMonth === ym(TODAY);
               return (
                 <Card key={b.id} style={{ marginBottom: 10 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -1255,12 +1382,14 @@ function MoreScreen({ state, togglePin, markBillPaid, updateFinancials, updateMo
                       </div>
                     </div>
                     <div className="ff-mono" style={{ fontSize: 13.5, fontWeight: 700 }}>{INR(b.amount)}</div>
+                    <button aria-label="Edit bill" onClick={() => { setBillEditor(b.id); setBillDraft({ name: b.name, amount: String(b.amount), dueDay: String(b.dueDay), category: b.category, reminder: b.reminder }); }} style={{ border: "none", background: "transparent", color: C.primary, cursor: "pointer" }}><Check size={15} /></button>
+                    <button aria-label="Delete bill" onClick={async () => { if (!window.confirm("Delete this bill?")) return; try { await deleteBill(b.id); showToast("Bill deleted"); } catch (err) { showToast(err.message || "Could not delete bill"); } }} style={{ border: "none", background: "transparent", color: C.brick, cursor: "pointer" }}><X size={15} /></button>
                   </div>
                   <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                    <button onClick={() => handleMarkPaid(b)} style={{ flex: 1, padding: "7px 0", borderRadius: 8, border: "none", background: C.primarySoft, color: C.primaryDeep, fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}>Mark paid</button>
-                    <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 8, background: b.reminder ? C.amberSoft : C.paperDim, color: b.reminder ? "#8A5424" : C.inkSoft, fontSize: 11.5, fontWeight: 700 }}>
+                    <button disabled={paidThisMonth} onClick={() => handleMarkPaid(b)} style={{ flex: 1, padding: "7px 0", borderRadius: 8, border: "none", background: paidThisMonth ? C.paperDim : C.primarySoft, color: paidThisMonth ? C.inkSoft : C.primaryDeep, fontSize: 11.5, fontWeight: 700, cursor: paidThisMonth ? "default" : "pointer" }}>{paidThisMonth ? "Paid this month" : "Mark paid"}</button>
+                    <button onClick={() => handleToggleReminder(b)} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 5, border: "none", borderRadius: 8, background: b.reminder ? C.amberSoft : C.paperDim, color: b.reminder ? "#8A5424" : C.inkSoft, fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}>
                       <Bell size={12} /> {b.reminder ? "Reminder on" : "No reminder"}
-                    </div>
+                    </button>
                   </div>
                 </Card>
               );
@@ -1271,18 +1400,15 @@ function MoreScreen({ state, togglePin, markBillPaid, updateFinancials, updateMo
         {tab === "networth" && (
           <>
             <Card style={{ marginBottom: 14, background: C.primaryDeep, border: "none" }}>
-              <div style={{ color: "#fff", opacity: 0.75, fontSize: 11.5, fontWeight: 600 }}>TOTAL NET WORTH</div>
+              <div style={{ color: "#fff", opacity: 0.75, fontSize: 11.5, fontWeight: 600 }}>{monthTitle(selectedMonth)} NET WORTH</div>
               <div className="ff-display" style={{ color: "#fff", fontSize: 28, fontWeight: 700, marginTop: 2 }}>{INR(netWorth)}</div>
             </Card>
             <SectionLabel>Assets</SectionLabel>
             <Card style={{ marginBottom: 14 }}>
-              {state.accounts.filter((a) => a.type !== "credit").map((a) => {
-                const Icon = ACCOUNT_ICONS[a.type];
-                return (
-                  <Row key={a.id} icon={Icon} label={a.name} value={INR(a.balance)} />
-                );
+              {displayedAssets.map((asset, index) => {
+                const Icon = asset.type === "investment" ? TrendingUp : (ACCOUNT_ICONS[asset.type] || Wallet);
+                return <Row key={`${asset.name}-${index}`} icon={Icon} label={asset.name} value={INR(asset.amount)} />;
               })}
-              <Row icon={TrendingUp} label="Investments (mutual funds)" value={INR(state.investments)} />
               <div style={{ display: "flex", justifyContent: "space-between", paddingTop: 8, marginTop: 4, borderTop: `1px solid ${C.paperDim}` }}>
                 <span style={{ fontSize: 12.5, fontWeight: 700 }}>Total assets</span>
                 <span className="ff-mono" style={{ fontSize: 12.5, fontWeight: 700, color: C.primary }}>{INR(totalAssets)}</span>
@@ -1291,54 +1417,11 @@ function MoreScreen({ state, togglePin, markBillPaid, updateFinancials, updateMo
             <SectionLabel>Liabilities</SectionLabel>
             <Card>
               <Row icon={CreditCard} label="Credit card due" value={INR(creditDue)} />
-              {state.liabilities.map((l, i) => <Row key={i} icon={Receipt} label={l.name} value={INR(l.amount)} />)}
+              {displayedLiabilities.map((l, i) => <Row key={i} icon={Receipt} label={l.name} value={INR(l.amount)} />)}
               <div style={{ display: "flex", justifyContent: "space-between", paddingTop: 8, marginTop: 4, borderTop: `1px solid ${C.paperDim}` }}>
                 <span style={{ fontSize: 12.5, fontWeight: 700 }}>Total liabilities</span>
                 <span className="ff-mono" style={{ fontSize: 12.5, fontWeight: 700, color: C.brick }}>{INR(totalLiab)}</span>
               </div>
-            </Card>
-            <SectionLabel>Update details</SectionLabel>
-            <Card style={{ marginBottom: 14 }}>
-              <label style={{ display: "block", fontSize: 12, fontWeight: 700, color: C.inkSoft, marginBottom: 5 }}>
-                Investments
-              </label>
-              <input className="ff-mono" type="number" min="0" value={investmentDraft} onChange={(e) => setInvestmentDraft(e.target.value)}
-                style={{ width: "100%", padding: "9px 10px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 13 }} />
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 14, marginBottom: 7 }}>
-                <label style={{ fontSize: 12, fontWeight: 700, color: C.inkSoft }}>Other liabilities</label>
-                <button onClick={() => setLiabilityDraft([...liabilityDraft, { name: "", amount: 0 }])}
-                  style={{ display: "flex", alignItems: "center", gap: 3, border: "none", background: C.primarySoft, color: C.primaryDeep, borderRadius: 7, padding: "5px 8px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
-                  <Plus size={12} /> Add
-                </button>
-              </div>
-              {liabilityDraft.map((liability, index) => (
-                <div key={index} style={{ display: "flex", gap: 6, marginBottom: 7 }}>
-                  <input value={liability.name} placeholder="Loan name" onChange={(e) => setLiabilityDraft(liabilityDraft.map((item, itemIndex) => itemIndex === index ? { ...item, name: e.target.value } : item))}
-                    style={{ flex: 1, minWidth: 0, padding: "8px 9px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12 }} />
-                  <input className="ff-mono" type="number" min="0" value={liability.amount} onChange={(e) => setLiabilityDraft(liabilityDraft.map((item, itemIndex) => itemIndex === index ? { ...item, amount: e.target.value } : item))}
-                    style={{ width: 92, padding: "8px 9px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12 }} />
-                  <button aria-label="Remove liability" onClick={() => setLiabilityDraft(liabilityDraft.filter((_, itemIndex) => itemIndex !== index))}
-                    style={{ border: "none", background: "transparent", color: C.brick, cursor: "pointer", padding: 4 }}><X size={15} /></button>
-                </div>
-              ))}
-              <button onClick={saveFinancials} style={{ width: "100%", marginTop: 7, padding: "9px 0", border: "none", borderRadius: 8, background: C.primaryDeep, color: "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
-                Save net worth details
-              </button>
-            </Card>
-            <SectionLabel>Monthly snapshot</SectionLabel>
-            <Card style={{ marginBottom: 14 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 700 }}>Net worth in {monthTitle(selectedMonth)}</div>
-                  <div style={{ fontSize: 11, color: C.inkSoft, marginTop: 3 }}>Save a historical value for this month.</div>
-                </div>
-                <input className="ff-mono" type="number" value={monthlyNetWorthDraft} onChange={(event) => setMonthlyNetWorthDraft(event.target.value)}
-                  onKeyDown={(event) => event.key === "Enter" && saveMonthlyNetWorth()} onBlur={saveMonthlyNetWorth}
-                  style={{ width: 112, padding: "7px 8px", borderRadius: 8, border: `1px solid ${C.line}`, fontSize: 12 }} />
-              </div>
-              <button onClick={saveMonthlyNetWorth} style={{ width: "100%", marginTop: 10, padding: "8px 0", border: "none", borderRadius: 8, background: C.primarySoft, color: C.primaryDeep, fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}>
-                Save monthly snapshot
-              </button>
             </Card>
           </>
         )}

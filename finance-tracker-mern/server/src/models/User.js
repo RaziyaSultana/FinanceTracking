@@ -16,7 +16,7 @@ const userSchema = new mongoose.Schema(
     liabilities: { type: [liabilitySchema], default: [] },
     settings: {
       pinEnabled: { type: Boolean, default: false },
-      pin: { type: String, default: "1234" },
+      pin: { type: String, default: "1234", select: false },
     },
   },
   { timestamps: true }
@@ -29,7 +29,7 @@ userSchema.methods.toSafeJSON = function () {
     email: this.email,
     investments: this.investments,
     liabilities: this.liabilities,
-    settings: this.settings,
+    settings: { pinEnabled: this.settings.pinEnabled },
   };
 };
 

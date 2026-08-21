@@ -95,4 +95,13 @@ router.patch("/settings", requireAuth, async (req, res) => {
   res.json({ user: user.toSafeJSON() });
 });
 
+router.post("/verify-pin", requireAuth, async (req, res) => {
+  const { pin } = req.body;
+  const user = await User.findById(req.userId).select("+settings.pin");
+  if (!user || typeof pin !== "string" || pin !== user.settings.pin) {
+    return res.status(401).json({ error: "Incorrect PIN" });
+  }
+  res.json({ ok: true });
+});
+
 export default router;

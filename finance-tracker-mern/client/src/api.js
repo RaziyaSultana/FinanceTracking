@@ -25,7 +25,9 @@ const res = await fetch(`${API_BASE_URL}/api${path}`, {    method,
 
   if (!res.ok) {
     const message = (data && data.error) || `Request failed (${res.status})`;
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = res.status;
+    throw error;
   }
   return data;
 }
@@ -36,22 +38,29 @@ export const api = {
   me: () => request("/auth/me"),
   updateFinancials: (body) => request("/auth/financials", { method: "PATCH", body }),
   updateSettings: (body) => request("/auth/settings", { method: "PATCH", body }),
+  verifyPin: (pin) => request("/auth/verify-pin", { method: "POST", body: { pin } }),
   listMonthlyFinances: () => request("/monthly-finances"),
   updateMonthlyFinance: (month, body) => request(`/monthly-finances/${month}`, { method: "PATCH", body }),
 
   listAccounts: () => request("/accounts"),
+  createAccount: (body) => request("/accounts", { method: "POST", body }),
+  updateAccount: (id, body) => request(`/accounts/${id}`, { method: "PATCH", body }),
+  deleteAccount: (id) => request(`/accounts/${id}`, { method: "DELETE" }),
 
   listCategories: () => request("/categories"),
   updateCategory: (id, body) => request(`/categories/${id}`, { method: "PATCH", body }),
 
   listTransactions: (month) => request(`/transactions${month ? `?month=${month}` : ""}`),
   createTransaction: (body) => request("/transactions", { method: "POST", body }),
+  deleteTransaction: (id) => request(`/transactions/${id}`, { method: "DELETE" }),
 
   listGoals: () => request("/goals"),
   createGoal: (body) => request("/goals", { method: "POST", body }),
-  contributeGoal: (id, amount) => request(`/goals/${id}/contribute`, { method: "POST", body: { amount } }),
+  contributeGoal: (id, amount, account) => request(`/goals/${id}/contribute`, { method: "POST", body: { amount, account } }),
 
   listBills: () => request("/bills"),
+  createBill: (body) => request("/bills", { method: "POST", body }),
   payBill: (id) => request(`/bills/${id}/pay`, { method: "POST" }),
   updateBill: (id, body) => request(`/bills/${id}`, { method: "PATCH", body }),
+  deleteBill: (id) => request(`/bills/${id}`, { method: "DELETE" }),
 };

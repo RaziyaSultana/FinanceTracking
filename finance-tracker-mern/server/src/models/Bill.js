@@ -9,6 +9,7 @@ const billSchema = new mongoose.Schema(
     category: { type: String, required: true },
     autoEntry: { type: Boolean, default: false },
     reminder: { type: Boolean, default: true },
+    lastPaidMonth: { type: String, default: null },
   },
   { timestamps: true }
 );
