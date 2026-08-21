@@ -17,8 +17,20 @@ const app = express();
 
 console.log('MONGO_URI (from env) =', process.env.MONGO_URI);
 
-const allowedOrigins = (process.env.CLIENT_ORIGIN || "http://localhost:5173").split(",").map((s) => s.trim());
-app.use(cors({ origin: allowedOrigins }));
+const allowedOrigins = `${process.env.CLIENT_ORIGIN || "http://localhost:5173"},https://finance-tracking-vert.vercel.app`
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/$/, ""))
+  .filter(Boolean);
+const corsOptions = {
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.includes(origin.replace(/\/$/, ""))) return callback(null, true);
+    return callback(new Error(`Origin not allowed by CORS: ${origin}`));
+  },
+  methods: ["GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+};
+app.use(cors(corsOptions));
+app.options("*", cors(corsOptions));
 app.use(express.json());
 
 app.get("/api/health", (req, res) => res.json({ ok: true }));
