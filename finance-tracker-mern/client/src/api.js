@@ -13,8 +13,9 @@ async function request(path, { method = "GET", body } = {}) {
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(`/api${path}`, {
-    method,
+const API_BASE_URL = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+
+const res = await fetch(`${API_BASE_URL}/api${path}`, {    method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
